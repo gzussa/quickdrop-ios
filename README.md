@@ -39,16 +39,17 @@ QuickDrop/
 ├── Auth/             # Keychain storage, AuthManager (login/logout)
 ├── Sync/             # SyncEngine, PhotoKit integration, BackgroundTasks
 ├── Views/            # SwiftUI screens (Login, Sync, Cleanup, Settings)
-├── Utilities/        # Logging
+├── Utilities/        # Logging, NetworkMonitor, NotificationManager
 └── Resources/        # Info.plist, Assets.xcassets
 ```
 
 ### Key flows
 
 - **Login**: Calls `POST /api/mobile/register-device` → stores bearer token in iOS Keychain
-- **Sync**: Enumerates PhotoKit assets → diffs against server (`GET /api/mobile/synced`) → uploads new files via signed URL or multipart proxy → verifies each upload (`GET /api/mobile/verify`) → records in local SwiftData database
+- **Sync**: Enumerates PhotoKit assets → diffs against server (`GET /api/mobile/synced`) → reconciles already-uploaded files → uploads new files in parallel via signed URL or multipart proxy → verifies each upload (`GET /api/mobile/verify`) → records in local SwiftData database
 - **Cleanup**: Lists verified sync records → user selects items → requests PhotoKit deletion (moves to Recently Deleted)
-- **Background sync**: Registered via `BGTaskScheduler` for periodic processing when the app is backgrounded
+- **Background sync**: Registered via `BGTaskScheduler` for periodic processing when the app is backgrounded; sends local notifications on completion or error
+- **Pause / Cancel**: Sync can be paused mid-upload and resumed later, or cancelled entirely
 
 ### API Endpoints Used
 
@@ -61,6 +62,38 @@ QuickDrop/
 | `/api/mobile/upload` | POST | Multipart proxy upload (small files) |
 | `/api/mobile/verify` | GET | Confirm upload exists on server |
 | `/api/mobile/synced` | GET | List already-synced objects (pagination) |
+
+### Upload strategy
+
+- **Small files (≤ 10 MB)**: Uploaded in-memory via multipart proxy (`POST /api/mobile/upload`)
+- **Large files (> 10 MB)**: Exported to a temp file on disk, then streamed via signed PUT URL to avoid memory pressure. SHA-256 is computed in 1 MB chunks.
+
+### Retry & resilience
+
+All uploads use exponential backoff retry (up to 3 attempts) for transient failures:
+- Network timeouts and connectivity issues
+- Server errors (HTTP 5xx)
+- Rate limiting (HTTP 429)
+
+Non-retryable errors (auth failures, 4xx) fail immediately.
+
+### Server reconciliation
+
+On each sync, the engine fetches the full list of server objects and cross-references them with local assets by filename + date path. Assets already on the server (e.g. after a reinstall or new device) are marked as synced without re-uploading.
+
+### Notifications
+
+The app sends local notifications only in meaningful situations:
+- **Background sync complete** with uploads or failures
+- **Sync blocked** (auth expired, no network, photo access denied)
+
+Notifications are never sent for zero-work syncs or foreground operations.
+
+### Network awareness
+
+- **Wi-Fi Only mode**: When enabled in Settings, sync only runs on Wi-Fi connections. The Sync tab shows a warning when waiting for Wi-Fi.
+- **Network monitoring**: Uses `NWPathMonitor` to track connectivity in real time.
+- The "Sync Now" button is disabled when sync isn't allowed under current conditions.
 
 ## Testing on a Real Device
 
@@ -95,6 +128,7 @@ The first time you deploy from a free account:
 2. In the Xcode toolbar, select your iPhone from the device dropdown (instead of a simulator).
 3. Press **Cmd+R** to build and run.
 4. On first launch, the app will request **Photo Library** access — grant **Full Access** for a complete sync.
+5. The app will also request **Notification** permission — allow it to receive background sync status updates.
 
 ### 4. Point at your dev server
 
@@ -106,10 +140,11 @@ The app needs to reach your QuickDrop server from the phone:
 ### 5. Test the full flow
 
 1. **Login**: Enter server URL, your QuickDrop email/password, and a device name. The app calls `POST /api/mobile/register-device` and stores the bearer token in the iOS Keychain.
-2. **Sync**: Tap "Sync Now" on the Sync tab. Watch the progress bar as it enumerates your photo library, uploads new files, and verifies each one.
+2. **Sync**: Tap "Sync Now" on the Sync tab. Watch the progress bar as it enumerates your photo library, uploads new files, and verifies each one. You can **pause** or **cancel** the sync mid-operation.
 3. **Verify on the web UI**: Open QuickDrop in a browser, expand **Media** in the sidebar — you should see the device folder with date-organized subfolders containing your uploaded photos/videos.
 4. **Cleanup**: Switch to the Cleanup tab. Verified items appear with a green shield. Select items and tap "Delete from Device" — they move to the iPhone's Recently Deleted album (recoverable for 30 days).
-5. **Background sync**: Lock the phone or switch to another app. The `BGProcessingTask` will fire periodically (iOS controls the exact timing, typically when the device is on Wi-Fi and charging). Check the Sync tab later to see if new photos were picked up.
+5. **Background sync**: Lock the phone or switch to another app. The `BGProcessingTask` will fire periodically (iOS controls the exact timing, typically when the device is on Wi-Fi and charging). You'll receive a notification when background sync completes.
+6. **Wi-Fi Only**: Toggle "Wi-Fi Only" in Settings and switch to cellular — the Sync tab will show a warning and disable the Sync button until Wi-Fi reconnects.
 
 ### 6. Debug background tasks (optional)
 
@@ -130,3 +165,8 @@ Paste this into the Xcode **LLDB console** (Debug → Debug Workflow → Pause, 
 | "Network error" on sync | Verify the server URL is reachable from the phone (`curl` from another terminal on the same network) |
 | Signed URL upload fails | Check that the server's clock is in sync (signed URLs are time-sensitive) |
 | Background sync never fires | iOS throttles BG tasks aggressively; ensure Wi-Fi is connected and try the LLDB simulate command above |
+| "Wi-Fi required" error | Disable "Wi-Fi Only" in Settings or connect to a Wi-Fi network |
+
+### User-Agent header
+
+All API requests include a `User-Agent` header in the format `QuickDrop-iOS/<version> (build <build>)` (e.g. `QuickDrop-iOS/1.0.0 (build 1)`). The backend can use this to track client versions and diagnose issues.

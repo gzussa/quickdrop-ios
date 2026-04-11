@@ -34,6 +34,10 @@
         <string>com.quickdrop.ios.cleanup</string>
     </array>
 
+    <!-- User Notifications (used for background sync status) -->
+    <key>NSUserNotificationsUsageDescription</key>
+    <string>QuickDrop sends notifications when background sync completes or encounters errors.</string>
+
     <!-- App Transport Security: allow local dev servers -->
     <key>NSAppTransportSecurity</key>
     <dict>

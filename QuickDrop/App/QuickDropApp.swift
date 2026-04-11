@@ -22,8 +22,16 @@ struct QuickDropApp: App {
                 .modelContainer(sharedModelContainer)
                 .onAppear {
                     BackgroundSync.shared.registerTasks()
+                    NotificationManager.shared.requestPermissionIfNeeded()
+                    restoreAutoSyncIfNeeded()
                 }
         }
+    }
+
+    private func restoreAutoSyncIfNeeded() {
+        guard UserDefaults.standard.bool(forKey: "auto_sync_enabled") else { return }
+        guard AuthManager.shared.storedCredentials() != nil else { return }
+        BackgroundSync.shared.scheduleSyncIfNeeded()
     }
 }
 

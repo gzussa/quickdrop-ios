@@ -4,9 +4,11 @@ import SwiftData
 struct SettingsView: View {
     @EnvironmentObject private var appState: AppState
     @Environment(\.modelContext) private var modelContext
+    @ObservedObject private var network = NetworkMonitor.shared
 
     @State private var meInfo: MeResponse?
     @State private var isLoadingMe = false
+    @State private var loadError: String?
     @State private var showLogoutConfirmation = false
     @State private var autoSync = UserDefaults.standard.bool(forKey: "auto_sync_enabled")
     @State private var wifiOnly = UserDefaults.standard.bool(forKey: "wifi_only")
@@ -18,6 +20,7 @@ struct SettingsView: View {
             List {
                 accountSection
                 syncPreferencesSection
+                networkSection
                 storageSection
                 dangerSection
             }
@@ -41,7 +44,7 @@ struct SettingsView: View {
                     .foregroundStyle(.secondary)
             }
             LabeledContent("Server") {
-                Text(appState.serverURL?.host() ?? "—")
+                Text(appState.serverURL?.host() ?? "\u{2014}")
                     .foregroundStyle(.secondary)
             }
             if let me = meInfo {
@@ -59,23 +62,35 @@ struct SettingsView: View {
                 }
                 if let lastUpload = me.stats.lastUploadAt {
                     LabeledContent("Last Upload") {
-                        Text(lastUpload)
-                            .font(.caption)
+                        Text(lastUpload, style: .relative)
+                            .font(.subheadline)
                             .foregroundStyle(.secondary)
                     }
                 }
             } else if isLoadingMe {
                 HStack {
                     ProgressView()
-                    Text("Loading…")
+                    Text("Loading\u{2026}")
                         .foregroundStyle(.secondary)
+                }
+            } else if let loadError {
+                HStack {
+                    Image(systemName: "exclamationmark.triangle")
+                        .foregroundStyle(.orange)
+                    Text(loadError)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .onTapGesture {
+                    self.loadError = nil
+                    loadAccountInfo()
                 }
             }
         }
     }
 
     private var syncPreferencesSection: some View {
-        Section("Sync") {
+        Section {
             Toggle("Auto Sync", isOn: $autoSync)
                 .onChange(of: autoSync) { _, newValue in
                     UserDefaults.standard.set(newValue, forKey: "auto_sync_enabled")
@@ -87,6 +102,34 @@ struct SettingsView: View {
                 .onChange(of: wifiOnly) { _, newValue in
                     UserDefaults.standard.set(newValue, forKey: "wifi_only")
                 }
+        } header: {
+            Text("Sync")
+        } footer: {
+            if wifiOnly {
+                Text("Sync will only run when connected to Wi-Fi.")
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var networkSection: some View {
+        Section("Network") {
+            LabeledContent("Connection") {
+                if !network.isConnected {
+                    Label("Offline", systemImage: "wifi.slash")
+                        .foregroundStyle(.red)
+                } else if network.isOnWiFi {
+                    Label("Wi-Fi", systemImage: "wifi")
+                        .foregroundStyle(.green)
+                } else {
+                    Label("Cellular", systemImage: "antenna.radiowaves.left.and.right")
+                        .foregroundStyle(.orange)
+                }
+            }
+            LabeledContent("Sync Allowed") {
+                Image(systemName: network.isSyncAllowed ? "checkmark.circle.fill" : "xmark.circle.fill")
+                    .foregroundStyle(network.isSyncAllowed ? .green : .red)
+            }
         }
     }
 
@@ -127,13 +170,14 @@ struct SettingsView: View {
     // MARK: - Actions
 
     private func loadAccountInfo() {
-        guard meInfo == nil else { return }
+        guard meInfo == nil, loadError == nil else { return }
         isLoadingMe = true
         Task { @MainActor in
             do {
                 meInfo = try await APIClient.shared.me()
             } catch {
                 Log.warning("Failed to load account info: \(error)")
+                loadError = error.localizedDescription
             }
             isLoadingMe = false
         }

@@ -49,13 +49,33 @@ struct MeResponse: Decodable {
 struct MeStats: Decodable {
     let totalFiles: Int
     let totalBytes: Int
-    let lastUploadAt: String?
+    let lastUploadAt: Date?
 
     enum CodingKeys: String, CodingKey {
         case totalFiles = "total_files"
         case totalBytes = "total_bytes"
         case lastUploadAt = "last_upload_at"
     }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        totalFiles = try container.decode(Int.self, forKey: .totalFiles)
+        totalBytes = try container.decode(Int.self, forKey: .totalBytes)
+        if let dateString = try container.decodeIfPresent(String.self, forKey: .lastUploadAt) {
+            lastUploadAt = ISO8601DateFormatter().date(from: dateString)
+                ?? MeStats.flexibleISO8601.date(from: dateString)
+        } else {
+            lastUploadAt = nil
+        }
+    }
+
+    private static let flexibleISO8601: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "yyyy-MM-dd'T'HH:mm:ss"
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = TimeZone(secondsFromGMT: 0)
+        return f
+    }()
 }
 
 // MARK: - Signed URL
@@ -80,7 +100,7 @@ struct SignedURLResponse: Decodable {
     let uploadURL: String?
     let sessionURL: String?
     let objectName: String
-    let expiresIn: Int
+    let expiresIn: Int?
 
     enum CodingKeys: String, CodingKey {
         case ok

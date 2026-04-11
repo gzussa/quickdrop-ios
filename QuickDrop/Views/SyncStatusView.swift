@@ -6,6 +6,7 @@ import Photos
 struct SyncStatusView: View {
     @EnvironmentObject private var appState: AppState
     @ObservedObject private var engine = SyncEngine.shared
+    @ObservedObject private var network = NetworkMonitor.shared
     @Environment(\.modelContext) private var modelContext
 
     @Query private var syncRecords: [SyncRecord]
@@ -15,9 +16,10 @@ struct SyncStatusView: View {
     var body: some View {
         NavigationStack {
             List {
+                networkWarningSection
                 statusSection
                 statsSection
-                syncButton
+                controlsSection
             }
             .navigationTitle("Sync")
             .refreshable {
@@ -31,6 +33,22 @@ struct SyncStatusView: View {
 
     // MARK: - Sections
 
+    @ViewBuilder
+    private var networkWarningSection: some View {
+        if !network.isConnected {
+            Section {
+                Label("No network connection", systemImage: "wifi.slash")
+                    .foregroundStyle(.red)
+            }
+        } else if network.isWiFiOnly && !network.isOnWiFi {
+            Section {
+                Label("Waiting for Wi-Fi (Wi-Fi only mode enabled)", systemImage: "wifi.exclamationmark")
+                    .foregroundStyle(.orange)
+                    .font(.subheadline)
+            }
+        }
+    }
+
     private var statusSection: some View {
         Section {
             switch engine.progress {
@@ -40,10 +58,10 @@ struct SyncStatusView: View {
             case .enumerating:
                 HStack {
                     ProgressView()
-                    Text("Scanning photo library…")
+                    Text("Scanning photo library\u{2026}")
                         .foregroundStyle(.secondary)
                 }
-            case .uploading(let current, let total, let filename):
+            case .uploading(let current, let total, let filename, let bytesSent, let bytesTotal):
                 VStack(alignment: .leading, spacing: 8) {
                     ProgressView(
                         value: Double(current),
@@ -51,6 +69,12 @@ struct SyncStatusView: View {
                     ) {
                         Text("Uploading \(current)/\(total)")
                             .font(.subheadline.monospacedDigit())
+                    }
+                    if bytesTotal > 0 {
+                        let pct = Double(bytesSent) / Double(bytesTotal) * 100
+                        Text("\(formattedBytes(Int(bytesSent)))/\(formattedBytes(Int(bytesTotal))) (\(Int(pct))%)")
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(.secondary)
                     }
                     Text(filename)
                         .font(.caption)
@@ -60,14 +84,22 @@ struct SyncStatusView: View {
             case .verifying(let current, let total):
                 HStack {
                     ProgressView()
-                    Text("Verifying \(current)/\(total)…")
+                    Text("Verifying \(current)/\(total)\u{2026}")
+                        .foregroundStyle(.secondary)
+                }
+            case .paused(let current, let total):
+                VStack(alignment: .leading, spacing: 4) {
+                    Label("Paused", systemImage: "pause.circle.fill")
+                        .foregroundStyle(.orange)
+                    Text("\(current)/\(total) files processed")
+                        .font(.caption)
                         .foregroundStyle(.secondary)
                 }
             case .finished(let uploaded, let skipped, let failed):
                 VStack(alignment: .leading, spacing: 4) {
                     Label("Sync complete", systemImage: "checkmark.circle.fill")
                         .foregroundStyle(.green)
-                    Text("\(uploaded) uploaded, \(skipped) already synced, \(failed) failed")
+                    Text(finishedSummary(uploaded: uploaded, skipped: skipped, failed: failed))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -113,26 +145,75 @@ struct SyncStatusView: View {
         }
     }
 
-    private var syncButton: some View {
+    private var controlsSection: some View {
         Section {
-            Button(action: {
-                Task { await startSync() }
-            }) {
+            if engine.isSyncing && !engine.isPaused {
                 HStack {
-                    Spacer()
-                    if engine.isSyncing {
-                        ProgressView()
-                            .padding(.trailing, 8)
-                        Text("Syncing…")
-                    } else {
+                    Button {
+                        engine.pause()
+                    } label: {
+                        HStack {
+                            Spacer()
+                            Image(systemName: "pause.fill")
+                            Text("Pause")
+                            Spacer()
+                        }
+                        .fontWeight(.semibold)
+                    }
+
+                    Button(role: .destructive) {
+                        engine.cancel()
+                    } label: {
+                        HStack {
+                            Spacer()
+                            Image(systemName: "xmark")
+                            Text("Cancel")
+                            Spacer()
+                        }
+                        .fontWeight(.semibold)
+                    }
+                }
+            } else if engine.isPaused {
+                HStack {
+                    Button {
+                        engine.resume()
+                    } label: {
+                        HStack {
+                            Spacer()
+                            Image(systemName: "play.fill")
+                            Text("Resume")
+                            Spacer()
+                        }
+                        .fontWeight(.semibold)
+                    }
+                    .tint(.green)
+
+                    Button(role: .destructive) {
+                        engine.cancel()
+                    } label: {
+                        HStack {
+                            Spacer()
+                            Image(systemName: "xmark")
+                            Text("Cancel")
+                            Spacer()
+                        }
+                        .fontWeight(.semibold)
+                    }
+                }
+            } else {
+                Button(action: {
+                    Task { await startSync() }
+                }) {
+                    HStack {
+                        Spacer()
                         Image(systemName: "arrow.triangle.2.circlepath")
                         Text("Sync Now")
+                        Spacer()
                     }
-                    Spacer()
+                    .fontWeight(.semibold)
                 }
-                .fontWeight(.semibold)
+                .disabled(!network.isSyncAllowed)
             }
-            .disabled(engine.isSyncing)
         }
     }
 
@@ -171,6 +252,22 @@ struct SyncStatusView: View {
         if photoAccess == .authorized || photoAccess == .limited {
             photoCount = PhotoLibrary.shared.allAssets().count
         }
+    }
+
+    // MARK: - Helpers
+
+    private func finishedSummary(uploaded: Int, skipped: Int, failed: Int) -> String {
+        var parts: [String] = []
+        if uploaded > 0 { parts.append("\(uploaded) uploaded") }
+        if skipped > 0 { parts.append("\(skipped) already synced") }
+        if failed > 0 { parts.append("\(failed) failed") }
+        return parts.joined(separator: ", ")
+    }
+
+    private func formattedBytes(_ bytes: Int) -> String {
+        let formatter = ByteCountFormatter()
+        formatter.countStyle = .file
+        return formatter.string(fromByteCount: Int64(bytes))
     }
 }
 

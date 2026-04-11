@@ -5,6 +5,7 @@ import Security
 enum KeychainHelper {
     private static let service = "com.quickdrop.ios"
 
+    @discardableResult
     static func save(key: String, data: Data) -> Bool {
         delete(key: key)
         let query: [String: Any] = [
@@ -43,6 +44,7 @@ enum KeychainHelper {
         return status == errSecSuccess || status == errSecItemNotFound
     }
 
+    @discardableResult
     static func saveString(key: String, value: String) -> Bool {
         guard let data = value.data(using: .utf8) else { return false }
         return save(key: key, data: data)
